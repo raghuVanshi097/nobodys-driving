@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#101b2a" />
+    <meta name="description" content="Nobody's Driving — a chaotic multiplayer 3D party racer." />
+    <title>Nobody's Driving</title>
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <link rel="preconnect" href="https://esm.sh" />
+    <link rel="preconnect" href="https://esm.run" />
+    <link rel="stylesheet" href="./styles.css" />
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "https://esm.sh/three@0.180.0",
+          "trystero": "https://esm.run/trystero@0.27.0"
+        }
+      }
+    </script>
+  </head>
+  <body>
+    <div id="world" aria-hidden="true"></div>
+    <div class="vignette" aria-hidden="true"></div>
+
+    <main class="app-shell">
+      <header class="brand-row">
+        <a class="brand" href="./" aria-label="Nobody's Driving home">
+          <span class="brand-mark">ND</span>
+          <span>NOBODY'S<br /><strong>DRIVING</strong></span>
+        </a>
+        <div class="network-pill"><span class="live-dot"></span><span id="network-label">SOLO TEST DRIVE</span></div>
+      </header>
+
+      <section id="home-screen" class="screen home-screen">
+        <div class="hero-copy">
+          <p class="eyebrow">A CO-OP ARCADE PARTY GAME</p>
+          <h1>One cart.<br /><span>Too many drivers.</span></h1>
+          <p class="hero-description">Keep the cake on board, dodge the chaos, and try not to let your friends steer.</p>
+        </div>
+
+        <div class="join-card glass-card">
+          <label for="player-name">YOUR DRIVER NAME</label>
+          <input id="player-name" type="text" maxlength="18" placeholder="e.g. Cake Boss" autocomplete="nickname" />
+          <button id="create-room" class="primary-button"><span>START A PARTY</span><span aria-hidden="true">↗</span></button>
+          <div id="invite-join-wrap" class="invite-join-wrap hidden">
+            <div class="divider"><span>OR</span></div>
+            <p id="invite-copy" class="muted-copy">Your friend sent you a party invite.</p>
+            <button id="join-room" class="secondary-button">JOIN THEIR PARTY</button>
+          </div>
+          <p class="fine-print">No account. No install. Works best with a voice call open.</p>
+          <p id="home-error" class="error-message" role="alert"></p>
+        </div>
+
+        <div class="feature-row">
+          <span><i>01</i> STEER TOGETHER</span>
+          <span><i>02</i> SAVE THE CAKE</span>
+          <span><i>03</i> BLAME YOUR FRIENDS</span>
+        </div>
+      </section>
+
+      <section id="lobby-screen" class="screen lobby-screen hidden">
+        <div class="lobby-heading">
+          <p class="eyebrow">THE PIT STOP</p>
+          <h2>Who's riding?</h2>
+          <p id="lobby-status" class="muted-copy">Gather your crew. The cart is already wobbling.</p>
+        </div>
+        <div class="lobby-grid">
+          <div class="glass-card players-card">
+            <div class="card-heading"><span>DRIVERS</span><span id="player-count" class="count-badge">1 / 6</span></div>
+            <ul id="player-list" class="player-list"></ul>
+            <div class="controls-legend">
+              <div><kbd>←</kbd><kbd>→</kbd><span>Steer</span></div>
+              <div><kbd>BRACE</kbd><span>Keep cake steady</span></div>
+              <div><kbd>BOOST</kbd><span>Burn the meter</span></div>
+              <div><kbd>CATCH</kbd><span>Save a falling layer</span></div>
+            </div>
+          </div>
+          <div class="glass-card invite-card">
+            <div class="card-heading"><span>INVITE THE CREW</span><span class="link-icon">↗</span></div>
+            <p>Send this link to your friends. Keep this page open while you play.</p>
+            <div class="invite-link-row"><input id="invite-link" readonly aria-label="Party invite link" /><button id="copy-invite" class="copy-button">COPY</button></div>
+            <div class="host-note"><span class="host-star">✦</span><span>You're the host. Your phone keeps the race moving.</span></div>
+            <button id="start-race" class="primary-button start-button"><span>LET'S RIDE</span><span aria-hidden="true">→</span></button>
+            <button id="leave-room" class="text-button">LEAVE PARTY</button>
+          </div>
+        </div>
+        <p id="lobby-error" class="error-message" role="alert"></p>
+      </section>
+
+      <section id="race-screen" class="screen race-screen hidden">
+        <div class="race-topline">
+          <div class="race-brand"><span class="mini-mark">ND</span><span id="race-room-label">PARTY RUN</span></div>
+          <div class="race-stats">
+            <div class="stat-chip"><span class="stat-label">DISTANCE</span><strong><span id="distance-value">0</span><small>m</small></strong></div>
+            <div class="stat-chip cake-stat"><span class="stat-label">CAKE LEFT</span><strong id="cake-value">♥ ♥ ♥</strong></div>
+            <div class="stat-chip"><span class="stat-label">SCORE</span><strong id="score-value">0000</strong></div>
+          </div>
+        </div>
+
+        <div class="race-center-message" id="race-message" aria-live="polite">HOLD ON TO YOUR ICING</div>
+        <div class="progress-track"><div id="race-progress" class="progress-fill"></div><span class="finish-flag">🏁</span></div>
+
+        <div id="race-result" class="result-card glass-card hidden">
+          <p class="eyebrow">RACE REPORT</p>
+          <h2 id="result-title">Cake delivered!</h2>
+          <p id="result-copy" class="muted-copy">A surprisingly successful disaster.</p>
+          <button id="race-again" class="primary-button"><span>RUN IT BACK</span><span aria-hidden="true">↻</span></button>
+          <button id="back-to-lobby" class="text-button">BACK TO PIT STOP</button>
+        </div>
+
+        <div class="control-deck" id="control-deck" aria-label="Race controls">
+          <div class="control-hint"><span class="pulse-dot"></span><span>EVERY THUMB COUNTS</span></div>
+          <div class="control-row">
+            <button class="game-control steer-control" data-control="left" aria-label="Steer left"><span class="control-arrow">←</span><small>LEFT</small></button>
+            <button class="game-control utility-control" data-control="brace" aria-label="Brace the cake"><span class="control-emoji">✊</span><small>BRACE</small></button>
+            <button class="game-control utility-control boost-control" data-control="boost" aria-label="Boost"><span class="control-emoji">⚡</span><small>BOOST</small></button>
+            <button class="game-control utility-control catch-control" data-control="catch" aria-label="Catch a falling cake layer"><span class="control-emoji">🧤</span><small>CATCH</small></button>
+            <button class="game-control steer-control" data-control="right" aria-label="Steer right"><span class="control-arrow">→</span><small>RIGHT</small></button>
+          </div>
+          <div class="boost-meter"><span>BOOST</span><div class="meter-track"><div id="boost-meter-fill" class="meter-fill"></div></div><span id="boost-meter-label">READY</span></div>
+        </div>
+      </section>
+
+      <footer class="footer-row"><span>BUILT FOR BAD DRIVING & GOOD FRIENDS</span><span class="footer-dot">●</span><span>NO SERVER. JUST CHAOS.</span></footer>
+    </main>
+
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+    <script type="module" src="./src/main.js"></script>
+  </body>
+</html>
