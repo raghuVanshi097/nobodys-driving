@@ -3,6 +3,10 @@ import { createScene } from './scene.js';
 import { createRaceState, isValidRaceState, MAX_PLAYERS, RACE_DISTANCE, startRaceState, stepRace, EMPTY_INPUT } from './sim.js';
 
 const APP_ID = 'nobodys-driving.friend-group.v1';
+const SNAPSHOT_INTERVAL_MS = 50;
+const SNAPSHOT_INTERPOLATION_MS = 100;
+const MAX_REMOTE_SNAPSHOTS = 12;
+const STATE_CHECKPOINT_INTERVAL_MS = 2000;
 const PLAYER_COLORS = ['#a6f0cf', '#ffd66b', '#ff9878', '#b5a6ff', '#81cfff', '#fa8bc0'];
 const $ = (selector) => document.querySelector(selector);
 
@@ -48,6 +52,7 @@ let room = null;
 let roomState = null;
 let profileState = null;
 let inputAction = null;
+let snapshotAction = null;
 let myId = null;
 let hostId = null;
 let isHost = false;
@@ -57,7 +62,12 @@ let remoteState = createRaceState();
 let hostState = null;
 let inputsByUser = new Map();
 let localInput = { ...EMPTY_INPUT };
-let lastBroadcastAt = 0;
+let remoteSnapshots = [];
+let nextSnapshotSeq = 0;
+let lastReceivedSnapshotSeq = -1;
+let lastSnapshotReceivedAt = 0;
+let lastSnapshotSentAt = 0;
+let lastStateCheckpointAt = 0;
 let lastUiEventId = -1;
 let toastTimer = 0;
 let inputHeartbeat = 0;
@@ -208,6 +218,12 @@ function makeInviteUrl(roomId, password) {
 async function connectToRoom({ host, invitedRoomId = '', password = '' }) {
   if (room) await disconnectRoom();
   localName = (els.name.value || '').trim().slice(0, 18) || `Driver ${Math.floor(Math.random() * 90 + 10)}`;
+  remoteSnapshots = [];
+  nextSnapshotSeq = 0;
+  lastReceivedSnapshotSeq = -1;
+  lastSnapshotReceivedAt = 0;
+  lastSnapshotSentAt = 0;
+  lastStateCheckpointAt = 0;
   setError(els.homeError);
   setError(els.lobbyError);
   els.create.disabled = true;
@@ -235,9 +251,31 @@ async function connectToRoom({ host, invitedRoomId = '', password = '' }) {
 
     roomState = room.makeState('race', createRaceState(), { validate: isValidRaceState });
     roomState.onChange((next) => {
-      if (!next || !isValidRaceState(next)) return;
-      if (!isHost) displayGameState(next);
+      if (isHost || !next || !isValidRaceState(next)) return;
+      const sameRound = next.phase === 'playing' && remoteState.phase === 'playing' && next.round === remoteState.round;
+      if (sameRound) {
+        // Persistent state is a recovery checkpoint, not the live animation stream.
+        if (performance.now() - lastSnapshotReceivedAt > 750 && next.elapsed >= remoteState.elapsed) {
+          remoteSnapshots = [];
+          displayGameState(next);
+        }
+        return;
+      }
+      remoteSnapshots = [];
+      displayGameState(next);
     }, { replay: true });
+
+    snapshotAction = room.makeAction('race-tick', { roles: ['admin'] });
+    snapshotAction.onMessage((packet, context) => {
+      if (isHost || context?.userId !== hostId || !packet || !Number.isSafeInteger(packet.seq)) return;
+      if (packet.seq <= lastReceivedSnapshotSeq || !isValidRaceState(packet.state)) return;
+      lastReceivedSnapshotSeq = packet.seq;
+      const receivedAt = performance.now();
+      lastSnapshotReceivedAt = receivedAt;
+      remoteSnapshots.push({ state: packet.state, receivedAt });
+      if (remoteSnapshots.length > MAX_REMOTE_SNAPSHOTS) remoteSnapshots.shift();
+      displayGameState(packet.state);
+    });
 
     inputAction = room.makeAction('inputs');
     inputAction.onMessage((data, context) => {
@@ -267,6 +305,7 @@ async function connectToRoom({ host, invitedRoomId = '', password = '' }) {
       const reset = createRaceState();
       hostState = reset;
       await roomState.set(reset);
+      lastStateCheckpointAt = performance.now();
       inviteUrl = makeInviteUrl(self.roomId, password);
     } else {
       inviteUrl = location.href;
@@ -309,6 +348,10 @@ async function disconnectRoom() {
   roomState = null;
   profileState = null;
   inputAction = null;
+  snapshotAction = null;
+  remoteSnapshots = [];
+  lastReceivedSnapshotSeq = -1;
+  lastSnapshotReceivedAt = 0;
   myId = null;
   hostId = null;
   isHost = false;
@@ -328,6 +371,8 @@ function startRace() {
   inputsByUser.clear();
   localInput = { ...EMPTY_INPUT };
   hostState = startRaceState(hostState || createRaceState());
+  lastSnapshotSentAt = 0;
+  lastStateCheckpointAt = performance.now();
   lastUiEventId = -2;
   for (const control of Object.keys(localInput)) updateControlButton(control, false);
   displayGameState(hostState);
@@ -433,6 +478,45 @@ function cloneRaceState(state) {
   };
 }
 
+function interpolateRemoteState(now) {
+  if (!remoteSnapshots.length) return remoteState;
+  const renderAt = now - SNAPSHOT_INTERPOLATION_MS;
+  const first = remoteSnapshots[0];
+  if (renderAt <= first.receivedAt) return first.state;
+
+  for (let index = 1; index < remoteSnapshots.length; index += 1) {
+    const before = remoteSnapshots[index - 1];
+    const after = remoteSnapshots[index];
+    if (renderAt > after.receivedAt) continue;
+    const span = Math.max(1, after.receivedAt - before.receivedAt);
+    const amount = Math.max(0, Math.min(1, (renderAt - before.receivedAt) / span));
+    const mix = (key) => before.state[key] + (after.state[key] - before.state[key]) * amount;
+    return {
+      ...after.state,
+      distance: mix('distance'),
+      lane: mix('lane'),
+      speed: mix('speed'),
+      wobble: mix('wobble'),
+      boostMeter: mix('boostMeter'),
+      elapsed: mix('elapsed'),
+    };
+  }
+
+  const latest = remoteSnapshots[remoteSnapshots.length - 1];
+  const extraSeconds = Math.min(0.12, Math.max(0, (renderAt - latest.receivedAt) / 1000));
+  return {
+    ...latest.state,
+    distance: latest.state.distance + latest.state.speed * extraSeconds,
+  };
+}
+
+function updateGuestSyncIndicator(now) {
+  if (!room || isHost) return;
+  const stale = remoteState.phase === 'playing' && (!lastSnapshotReceivedAt || now - lastSnapshotReceivedAt > 1000);
+  els.networkLabel.textContent = stale ? 'P2P PARTY · SYNC DELAY' : 'P2P PARTY · LIVE';
+  els.networkDot.classList.toggle('offline', stale);
+}
+
 function gameLoop(now) {
   const dt = Math.min(0.06, Math.max(0, (now - rafPrevious) / 1000));
   rafPrevious = now;
@@ -443,12 +527,26 @@ function gameLoop(now) {
     const previousPhase = hostState.phase;
     stepRace(hostState, activeInputs, dt);
     scene.setState(hostState);
-    if (now - lastBroadcastAt > 120 || hostState.phase !== previousPhase) {
-      lastBroadcastAt = now;
+
+    if (now - lastSnapshotSentAt >= SNAPSHOT_INTERVAL_MS || hostState.phase !== previousPhase) {
+      lastSnapshotSentAt = now;
       const snapshot = cloneRaceState(hostState);
       displayGameState(hostState);
-      roomState.set(snapshot).catch((error) => console.warn('Could not sync race state:', error));
+      if (snapshotAction) {
+        snapshotAction.send({ seq: ++nextSnapshotSeq, state: snapshot }).catch((error) => {
+          console.warn('Could not send race snapshot:', error);
+        });
+      }
+
+      // Keep a durable recovery point for late joiners, but do not use it as the animation stream.
+      if (hostState.phase !== 'playing' || now - lastStateCheckpointAt >= STATE_CHECKPOINT_INTERVAL_MS) {
+        lastStateCheckpointAt = now;
+        roomState.set(snapshot).catch((error) => console.warn('Could not checkpoint race state:', error));
+      }
     }
+  } else if (room && !isHost) {
+    if (remoteState.phase === 'playing') scene.setState(interpolateRemoteState(now));
+    updateGuestSyncIndicator(now);
   }
   requestAnimationFrame(gameLoop);
 }
