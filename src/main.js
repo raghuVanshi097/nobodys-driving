@@ -1,8 +1,9 @@
 import { joinRoom, roles } from 'trystero';
 import { createScene } from './scene.js';
 import { createRaceState, isValidRaceState, MAX_PLAYERS, RACE_DISTANCE, startRaceState, stepRace, EMPTY_INPUT } from './sim.js';
+import { interpolateSnapshots, predictLocalSteering } from './netcode.js';
 
-const APP_ID = 'nobodys-driving.friend-group.v1';
+const APP_ID = 'nobodys-driving.friend-group.v2';
 const SNAPSHOT_INTERVAL_MS = 50;
 const SNAPSHOT_INTERPOLATION_MS = 100;
 const MAX_REMOTE_SNAPSHOTS = 12;
@@ -62,6 +63,7 @@ let remoteState = createRaceState();
 let hostState = null;
 let inputsByUser = new Map();
 let localInput = { ...EMPTY_INPUT };
+let localInputHistory = [];
 let remoteSnapshots = [];
 let nextSnapshotSeq = 0;
 let lastReceivedSnapshotSeq = -1;
@@ -110,21 +112,28 @@ function getColor(userId) {
   return PLAYER_COLORS[Math.abs(hash) % PLAYER_COLORS.length];
 }
 
+const INPUT_FLAGS = ['left', 'right', 'brace', 'boost', 'catch'];
+
+function encodeInput(input) {
+  return INPUT_FLAGS.reduce((bits, control, index) => bits | (input[control] ? 1 << index : 0), 0);
+}
+
 function sanitizeInput(input) {
-  return {
-    left: Boolean(input?.left),
-    right: Boolean(input?.right),
-    brace: Boolean(input?.brace),
-    boost: Boolean(input?.boost),
-    catch: Boolean(input?.catch),
-  };
+  if (Number.isSafeInteger(input)) {
+    return Object.fromEntries(INPUT_FLAGS.map((control, index) => [control, Boolean(input & (1 << index))]));
+  }
+  return Object.fromEntries(INPUT_FLAGS.map((control) => [control, Boolean(input?.[control])]));
+}
+
+function resetLocalInputHistory(at = performance.now()) {
+  localInputHistory = [{ at, input: { ...localInput } }];
 }
 
 function publishInput() {
   if (!room || !myId) return;
   const clean = sanitizeInput(localInput);
   if (isHost) inputsByUser.set(myId, clean);
-  else if (inputAction) inputAction.send(clean).catch(() => {});
+  else if (inputAction && hostId) inputAction.send(encodeInput(clean), { target: hostId }).catch(() => {});
 }
 
 function renderPlayers() {
@@ -171,10 +180,10 @@ function renderPlayers() {
   els.raceRoomLabel.textContent = `PARTY RUN · ${entries.length} DRIVER${entries.length === 1 ? '' : 'S'}`;
 }
 
-function displayGameState(state) {
+function displayGameState(state, { updateScene = true } = {}) {
   if (!state) return;
   remoteState = state;
-  scene.setState(state);
+  if (updateScene) scene.setState(state);
   els.distance.textContent = Math.floor(state.distance || 0).toString();
   els.cake.textContent = state.cakeLayers > 0 ? Array.from({ length: 3 }, (_, index) => index < state.cakeLayers ? '♥' : '♡').join(' ') : '—';
   els.score.textContent = String(Math.floor(state.score || 0)).padStart(4, '0');
@@ -220,6 +229,8 @@ async function connectToRoom({ host, invitedRoomId = '', password = '' }) {
   localName = (els.name.value || '').trim().slice(0, 18) || `Driver ${Math.floor(Math.random() * 90 + 10)}`;
   remoteSnapshots = [];
   nextSnapshotSeq = 0;
+  localInput = { ...EMPTY_INPUT };
+  resetLocalInputHistory();
   lastReceivedSnapshotSeq = -1;
   lastSnapshotReceivedAt = 0;
   lastSnapshotSentAt = 0;
@@ -274,7 +285,9 @@ async function connectToRoom({ host, invitedRoomId = '', password = '' }) {
       lastSnapshotReceivedAt = receivedAt;
       remoteSnapshots.push({ state: packet.state, receivedAt });
       if (remoteSnapshots.length > MAX_REMOTE_SNAPSHOTS) remoteSnapshots.shift();
-      displayGameState(packet.state);
+      // Keep the UI current, but let the render loop consume the buffered state.
+      // Setting the scene directly here caused a visible snap on every packet.
+      displayGameState(packet.state, { updateScene: false });
     });
 
     inputAction = room.makeAction('inputs');
@@ -359,6 +372,7 @@ async function disconnectRoom() {
   hostState = null;
   inputsByUser.clear();
   localInput = { ...EMPTY_INPUT };
+  resetLocalInputHistory();
   remoteState = createRaceState();
   els.networkLabel.textContent = 'SOLO TEST DRIVE';
   els.networkDot.classList.add('offline');
@@ -370,6 +384,7 @@ function startRace() {
   if (!isHost || !roomState) return;
   inputsByUser.clear();
   localInput = { ...EMPTY_INPUT };
+  resetLocalInputHistory();
   hostState = startRaceState(hostState || createRaceState());
   lastSnapshotSentAt = 0;
   lastStateCheckpointAt = performance.now();
@@ -397,6 +412,11 @@ function updateControlButton(control, pressed) {
 function setControl(control, pressed) {
   if (localInput[control] === pressed) return;
   localInput[control] = pressed;
+  const now = performance.now();
+  localInputHistory.push({ at: now, input: { ...localInput } });
+  while (localInputHistory.length > 32 || (localInputHistory.length > 1 && localInputHistory[0].at < now - 2000)) {
+    localInputHistory.shift();
+  }
   updateControlButton(control, pressed);
   publishInput();
 }
@@ -479,35 +499,7 @@ function cloneRaceState(state) {
 }
 
 function interpolateRemoteState(now) {
-  if (!remoteSnapshots.length) return remoteState;
-  const renderAt = now - SNAPSHOT_INTERPOLATION_MS;
-  const first = remoteSnapshots[0];
-  if (renderAt <= first.receivedAt) return first.state;
-
-  for (let index = 1; index < remoteSnapshots.length; index += 1) {
-    const before = remoteSnapshots[index - 1];
-    const after = remoteSnapshots[index];
-    if (renderAt > after.receivedAt) continue;
-    const span = Math.max(1, after.receivedAt - before.receivedAt);
-    const amount = Math.max(0, Math.min(1, (renderAt - before.receivedAt) / span));
-    const mix = (key) => before.state[key] + (after.state[key] - before.state[key]) * amount;
-    return {
-      ...after.state,
-      distance: mix('distance'),
-      lane: mix('lane'),
-      speed: mix('speed'),
-      wobble: mix('wobble'),
-      boostMeter: mix('boostMeter'),
-      elapsed: mix('elapsed'),
-    };
-  }
-
-  const latest = remoteSnapshots[remoteSnapshots.length - 1];
-  const extraSeconds = Math.min(0.12, Math.max(0, (renderAt - latest.receivedAt) / 1000));
-  return {
-    ...latest.state,
-    distance: latest.state.distance + latest.state.speed * extraSeconds,
-  };
+  return interpolateSnapshots(remoteSnapshots, now, SNAPSHOT_INTERPOLATION_MS) || remoteState;
 }
 
 function updateGuestSyncIndicator(now) {
@@ -545,7 +537,11 @@ function gameLoop(now) {
       }
     }
   } else if (room && !isHost) {
-    if (remoteState.phase === 'playing') scene.setState(interpolateRemoteState(now));
+    if (remoteState.phase === 'playing') {
+      const renderState = interpolateRemoteState(now);
+      const renderAt = now - SNAPSHOT_INTERPOLATION_MS;
+      scene.setState(predictLocalSteering(renderState, localInputHistory, renderAt, now));
+    }
     updateGuestSyncIndicator(now);
   }
   requestAnimationFrame(gameLoop);

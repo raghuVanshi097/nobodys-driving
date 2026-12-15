@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "check": "node --check src/main.js && node --check src/scene.js && node --check src/sim.js"
+    "check": "node --check src/main.js && node --check src/scene.js && node --check src/sim.js && node --check src/netcode.js",
+    "test": "node test/netcode.test.js"
   }
 }

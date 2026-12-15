@@ -6,7 +6,8 @@ A mobile-first, browser-based co-op arcade racer: one cart, one wobbly cake, and
 
 - 3D toy-town scene rendered with Three.js primitives (no external 3D assets yet).
 - Host-created Trystero rooms with a password-protected invite link and a six-player cap.
-- The host runs the race simulation and syncs snapshots; guests send small control-state messages.
+- The host runs the race simulation and syncs snapshots at 20 Hz; guests send compact, host-targeted control bitmasks.
+- Guests interpolate buffered snapshots for smooth remote rendering and predict only their own steering across the interpolation delay; the host remains authoritative.
 - Touch controls: left/right to steer, brace to steady the cake, boost for speed, and catch to save a cake layer from an obstacle.
 - Keyboard testing: ←/A, →/D, Space (brace), Shift (boost), C (catch).
 - Guests can join through an invite URL; use the browser's Copy button to share it.
@@ -27,10 +28,11 @@ python3 -m http.server 8000
 
 Then open <http://localhost:8000>. For multi-player testing on one computer, open the host in a normal window and the invite link in an incognito/private window. Trystero uses a persistent browser identity by default, so two regular tabs in the same profile count as the same player.
 
-Run syntax checks with:
+Run syntax checks and the networking interpolation/prediction tests with:
 
 ```sh
 npm run check
+npm test
 ```
 
 ## GitHub Pages
